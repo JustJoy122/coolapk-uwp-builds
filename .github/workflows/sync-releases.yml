@@ -1,0 +1,95 @@
+name: 同步 Coolapk UWP 构建到 Releases
+
+# 定时轮询 Azure DevOps 的新构建；也可在 Actions 页面手动触发。
+# 每次运行还会「打卡」更新仓库内的状态文件，避免公开仓库因 60 天无活动
+# 被 GitHub 自动停用本 schedule workflow（见 README「保活」一节）。
+on:
+  schedule:
+    # GitHub 的 cron 使用 UTC，每小时执行一次（整点）
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      max_builds:
+        description: '本次扫描最近多少个构建（默认 10）'
+        required: false
+        default: '10'
+      dry_run:
+        description: '试运行（只打印不发布）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write   # 创建 Release、上传 asset，以及保活打卡 commit 所需
+
+concurrency:
+  group: ado-release-sync-uwp
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 同步新构建产物
+        id: sync
+        env:
+          AZURE_ORG: wherewhere
+          AZURE_PROJECT: 6dd98078-6d2b-4e03-b844-789ee64b9685
+          ARTIFACT_NAME: MSIX Package
+          MAX_BUILDS: ${{ github.event.inputs.max_builds || '10' }}
+          # 本仓库固定同步主版 Coolapk-UWP（构建定义 10，产物前缀 CoolapkUWP）
+          AZURE_DEFINITION_ID: '10'
+          PRODUCT_FILTER: 'CoolapkUWP'
+          UPLOAD_CERT: ${{ vars.UPLOAD_CERT || 'true' }}
+          UPLOAD_SYMBOLS: ${{ vars.UPLOAD_SYMBOLS || 'false' }}
+          # 按架构拆分（强烈建议开启）：每个架构发一个「常规包」InstallKit
+          # （主程序+资源包+本架构依赖+证书+脚本，~20 MiB，首次安装与更新通用），
+          # 外加一个全架构「综合性 appx」兜底。不再单独发单架构 appx / 资源包。
+          # 关闭则回退到旧行为：全架构 bundle + 全架构 InstallKit。
+          SPLIT_ARCH: ${{ vars.SPLIT_ARCH || 'true' }}
+          # 未拆架构时是否生成含依赖+脚本的一键安装套件 zip
+          MAKE_INSTALL_KIT: ${{ vars.MAKE_INSTALL_KIT || 'true' }}
+          # 保活：在仓库内保留最近一版的可读清单（不含二进制本体），供打卡 commit。
+          # 留空即关闭快照；history 内保留最近 N 份（默认 2）。
+          SNAPSHOT_DIR: ${{ vars.SNAPSHOT_DIR || 'snapshots' }}
+          SNAPSHOT_KEEP: ${{ vars.SNAPSHOT_KEEP || '2' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/sync.py
+
+      # 保活：有新版本，或距上次打卡超过 HEARTBEAT_DAYS 天时，更新状态文件。
+      # 这样每 60 天窗口内必定有多次 commit，schedule 不会被自动停用。
+      - name: 保活打卡
+        id: keepalive
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          NEW_RELEASES: ${{ steps.sync.outputs.new_releases || '0' }}
+          LATEST_BUILD: ${{ steps.sync.outputs.latest_build || '' }}
+          LATEST_VERSION: ${{ steps.sync.outputs.latest_version || '' }}
+          LATEST_COMMIT: ${{ steps.sync.outputs.latest_commit || '' }}
+          STATE_FILE: .sync-state.json
+          HEARTBEAT_DAYS: ${{ vars.HEARTBEAT_DAYS || '7' }}
+        run: python scripts/keepalive.py
+
+      - name: 提交保活状态
+        if: ${{ steps.keepalive.outputs.changed == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .sync-state.json snapshots/ 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "状态文件无实际改动，跳过提交"
+          else
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git commit -m "chore: 保活打卡 / 更新最近版本快照 [skip ci]"
+            git push origin HEAD:"${GITHUB_REF_NAME}"
+          fi
