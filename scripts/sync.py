@@ -208,7 +208,10 @@ KIT_DIRS = ("Add-AppDevPackage.resources", "Dependencies")
 
 
 def product_of(path: Path) -> str:
-    m = re.match(r"([A-Za-z]+)", path.name)
+    # 取到第一个 '_' 前的完整产品名。产物格式为 {产品}_{版本}_...，
+    # 这样 CoolapkUWP.Feature2_... 识别为 CoolapkUWP.Feature2，
+    # 不再被截断成 CoolapkUWP 而混入主版仓库。
+    m = re.match(r"([^_]+)", path.name)
     return m.group(1) if m else "Coolapk"
 
 
@@ -247,7 +250,7 @@ def package_install_kit(extract: Path, bundles: list[Path]) -> list[Path]:
 # 资源包：_language-<lang>.appx、_scale-<n>.appx（不属于某个架构，所有架构共用）。
 ARCH_CANON = {"x86": "x86", "x64": "x64", "arm": "ARM", "arm64": "ARM64"}
 _RESOURCE_RE = re.compile(r"_(language|scale)-", re.I)
-_ARCH_RE = re.compile(r"_(x86|x64|arm|arm64)\.appx$", re.I)
+_ARCH_RE = re.compile(r"_(x86|x64|arm|arm64)\.(appx|msix)$", re.I)
 
 # 单架构安装脚本模板。用占位符替换而非 f-string，避免 PowerShell 的 {} 转义问题。
 ARCH_INSTALL_PS = r'''#requires -Version 5.1
@@ -271,20 +274,20 @@ if ($cer) {
 }
 
 # 2) 框架依赖（只装本架构的 3 个）
-Get-ChildItem 'Dependencies\__ARCHDIR__\*.appx' -ErrorAction SilentlyContinue | ForEach-Object {
+Get-ChildItem 'Dependencies\__ARCHDIR__\*' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.appx','.msix' } | ForEach-Object {
     Write-Host "安装依赖 $($_.Name) ..."
     try { Add-AppxPackage -Path $_.FullName -ForceApplicationShutdown -ErrorAction Stop }
     catch { Write-Host "  已安装或跳过：$($_.Name)" }
 }
 
-# 3) 主程序（单架构 appx 自带签名，可独立安装）
-$main = Get-ChildItem -Filter *.appx | Where-Object { $_.Name -notmatch '_(language|scale)-' } | Select-Object -First 1
-if (-not $main) { throw '未找到主程序 appx' }
+# 3) 主程序（单架构包自带签名，可独立安装）
+$main = Get-ChildItem | Where-Object { $_.Extension -in '.appx','.msix' -and $_.Name -notmatch '_(language|scale)-' } | Select-Object -First 1
+if (-not $main) { throw '未找到主程序安装包' }
 Write-Host "安装 $($main.Name) ..."
 Add-AppxPackage -Path $main.FullName -ForceApplicationShutdown
 
 # 4) 语言/缩放资源（可选；主包已含默认资源，装了体验更完整）
-Get-ChildItem -Filter *.appx | Where-Object { $_.Name -match '_(language|scale)-' } | ForEach-Object {
+Get-ChildItem | Where-Object { $_.Extension -in '.appx','.msix' -and $_.Name -match '_(language|scale)-' } | ForEach-Object {
     try { Add-AppxPackage -Path $_.FullName -ErrorAction SilentlyContinue } catch {}
 }
 
@@ -301,11 +304,11 @@ def unbundle(bundle: Path, dest: Path) -> tuple[dict[str, Path], list[Path]]:
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(bundle) as z:
         for i in z.infolist():
-            if i.filename.lower().endswith(".appx"):
+            if i.filename.lower().endswith((".appx", ".msix")):
                 (dest / Path(i.filename).name).write_bytes(z.read(i))
     mains: dict[str, Path] = {}
     resources: list[Path] = []
-    for p in sorted(dest.glob("*.appx")):
+    for p in sorted(list(dest.glob("*.appx")) + list(dest.glob("*.msix"))):
         if _RESOURCE_RE.search(p.name):
             resources.append(p)
             continue
@@ -354,7 +357,7 @@ def package_arch_kits(extract: Path, bundles: list[Path]) -> tuple[list[Path], d
                     )
                     dep_rel = None
                     if depdir:
-                        for d in sorted(depdir.glob("*.appx")):
+                        for d in sorted(list(depdir.glob("*.appx")) + list(depdir.glob("*.msix"))):
                             z.write(d, f"Dependencies/{depdir.name}/{d.name}")
                         dep_rel = depdir.name
                     script = (ARCH_INSTALL_PS.replace("__ARCH__", arch)
@@ -594,5 +597,5 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == "__&#8203;main__":
     sys.exit(main())
