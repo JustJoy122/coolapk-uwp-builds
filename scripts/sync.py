@@ -159,6 +159,28 @@ def gh_create_release(tag: str, name: str, body: str) -> dict:
         return json.load(r)
 
 
+def gh_set_latest(release_id: int) -> None:
+    """把指定 Release 设为 Latest（GitHub 会自动取消其它 Release 的 Latest 标记）。
+
+    PATCH /repos/{owner}/{repo}/releases/{id} 的 make_latest=true 是幂等的：
+    重复调用只会把 Latest 转移到该 Release，不会产生副作用。
+    """
+    req = urllib.request.Request(
+        f"{GH_API}/repos/{REPO}/releases/{release_id}",
+        data=json.dumps({"make_latest": "true"}).encode("utf-8"),
+        method="PATCH",
+        headers={
+            **UA,
+            "Authorization": f"Bearer {TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=120) as r:
+        r.read()
+
+
 def gh_upload_asset(release_id: int, path: Path) -> None:
     """以二进制方式上传 release asset，失败按指数退避重试。"""
     u = (f"{GH_UPLOADS}/repos/{REPO}/releases/{release_id}"
@@ -492,6 +514,10 @@ def main() -> int:
     # 最近一次成功处理的版本（用于保活打卡时透传版本信息）
     last_build: dict | None = None
     last_tag = ""
+    # 本轮涉及的 release id，用于把最大 build id 对应的那条设为 Latest。
+    # 由于 publish 顺序是「新→旧」，最后发布的是最旧的一条，GitHub 默认会把它
+    # 误标为 Latest；这里显式纠正，让 Latest 永远指向最高版本。
+    seen_releases: dict[int, int] = {}   # build_id -> release_id
 
     with tempfile.TemporaryDirectory(prefix="ado-sync-") as tmp:
         root = Path(tmp)
@@ -504,6 +530,7 @@ def main() -> int:
             # 完整则直接跳过，避免每次都下载 200+ MiB。
             if rel is not None and is_complete_release(rel["assets"], SPLIT_ARCH, MAKE_INSTALL_KIT):
                 print(f"[跳过] {tag} 已发布且含安装包", flush=True)
+                seen_releases[bid] = rel["id"]
                 continue
 
             art = get_artifact(bid)
@@ -549,9 +576,11 @@ def main() -> int:
                     # GitHub 新建 Release 返回的 assets 是对象列表，统一成文件名集合
                     rel = {"id": created["id"],
                            "assets": {a["name"] for a in created.get("assets", [])}}
+                    seen_releases[bid] = created["id"]
                     added += 1
                 else:
                     print(f"[补齐] Release {tag} 缺少安装包，补传 assets", flush=True)
+                    seen_releases[bid] = rel["id"]
                     repaired += 1
 
                 already = rel["assets"]
@@ -573,6 +602,16 @@ def main() -> int:
                     last_build, last_tag = build, tag
 
             shutil.rmtree(extract, ignore_errors=True)
+
+    # 纠正 Latest：把所有已发布 Release 中 build id 最大的那条设为 Latest。
+    # 不依赖发布顺序，也不管是新建还是跳过——每次运行都校准一次，幂等。
+    if seen_releases and not DRY_RUN:
+        max_bid = max(seen_releases)
+        try:
+            gh_set_latest(seen_releases[max_bid])
+            print(f"[Latest] 已将 build #{max_bid} 的 Release 设为 Latest", flush=True)
+        except Exception as e:
+            print(f"[Latest] 设置 Latest 失败（不影响产物）：{e}", flush=True)
 
     lines = [f"### ADO → GitHub Releases 同步", "",
              f"- 新建 Release：**{added}**", f"- 补齐 Release：**{repaired}**"]
