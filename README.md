@@ -49,4 +49,4 @@
 
 ## 维护
 
-同步流程、配置项、部署与本地自测见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+同步流程、配置项、部署与本地自测见 [开发说明](docs/DEVELOPMENT.md)。
