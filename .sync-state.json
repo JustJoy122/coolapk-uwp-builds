@@ -1,0 +1,9 @@
+{
+  "last_activity": "2026-12-14T07:00:14Z",
+  "syncs_recorded": 1,
+  "last_new_releases": 3,
+  "latest_build": "4827",
+  "latest_version": "20261211.1",
+  "latest_commit": "f3f1832c26079b0d41dcf2b93f9321805772a66b",
+  "_note": "此文件由保活脚本自动维护，仅为产生 repository activity、防止 schedule workflow 因 60 天无活动被停用。安装包信息以 Releases 为准。"
+}
