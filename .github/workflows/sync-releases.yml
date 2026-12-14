@@ -5,8 +5,8 @@ name: 同步 Coolapk UWP 构建到 Releases
 # 被 GitHub 自动停用本 schedule workflow（见 README「保活」一节）。
 on:
   schedule:
-    # GitHub 的 cron 使用 UTC，每小时执行一次（整点）
-    - cron: '0 * * * *'
+    # GitHub 的 cron 使用 UTC，每小时的第 18 分钟执行一次（避开整点高负载）
+    - cron: '18 * * * *'
   workflow_dispatch:
     inputs:
       max_builds:
