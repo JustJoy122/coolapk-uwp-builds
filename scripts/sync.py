@@ -276,7 +276,8 @@ _ARCH_RE = re.compile(r"_(x86|x64|arm|arm64)\.(appx|msix)$", re.I)
 
 # 单架构安装脚本模板。用占位符替换而非 f-string，避免 PowerShell 的 {} 转义问题。
 ARCH_INSTALL_PS = r'''#requires -Version 5.1
-# 由镜像仓库自动生成：仅安装 __ARCH__ 架构。右键本文件 →「使用 PowerShell 运行」。
+# 由镜像仓库自动生成：仅安装 __ARCH__ 架构。请双击同目录的 Install.bat 运行，
+# 不要右键本文件（Windows 默认执行策略会拦截未签名的 .ps1）。
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $here
@@ -316,6 +317,12 @@ Get-ChildItem | Where-Object { $_.Extension -in '.appx','.msix' -and $_.Name -ma
 Write-Host "完成。按任意键退出..."
 Read-Host
 '''
+
+# 双击入口：bat 不受执行策略限制，用 Bypass 调起 ps1；ps1 内部会自行拉 UAC 提权。
+# ASCII 纯文本 + CRLF，避免中文路径/编码问题；双击即可，无需右键选 PowerShell。
+ARCH_INSTALL_BAT = '@echo off\r\n' \
+    'cd /d "%~dp0"\r\n' \
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install.ps1"\r\n'
 
 
 def unbundle(bundle: Path, dest: Path) -> tuple[dict[str, Path], list[Path]]:
@@ -385,6 +392,7 @@ def package_arch_kits(extract: Path, bundles: list[Path]) -> tuple[list[Path], d
                     script = (ARCH_INSTALL_PS.replace("__ARCH__", arch)
                               .replace("__ARCHDIR__", dep_rel or arch.lower()))
                     z.writestr("Install.ps1", script)
+                    z.writestr("Install.bat", ARCH_INSTALL_BAT)
                 kits.append(kit)
                 entry[arch] = kit_name
     return kits, index
